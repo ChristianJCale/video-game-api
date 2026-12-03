@@ -81,7 +81,7 @@ The dashboard time range is **Past 30 days**, so the Nov 22 onward test activity
 | Azure Policy (audit-only: required tags, allowed regions) | **Built**: three assignments on `rg-videogames-dev`, enforcement off (see Dec 2) | Nov 16 |
 | Frontend with game images (`imageUrl` only) | **Kept**: built and tested Nov 29, runs locally | Nov 22 |
 | Cost Management budget and tile | **Committed** | Nov 25 |
-| Defender for Cloud | **Dropped** (free tier on, no recommendations on the project's resources) | Nov 25 |
+| Defender for Cloud | **Kept** (free tier only). Dropped on Nov 25 because no recommendations had appeared; revisited Dec 3 when one showed up (see Dec 3) | Nov 25, revisited Dec 3 |
 
 Hard cutoff for any unfinished extra: Nov 29.
 
@@ -164,7 +164,7 @@ Hard cutoff for any unfinished extra: Nov 29.
 - The existing subscription-level `CostLabBudget1` is left alone. It is a leftover from an earlier lab: it covers the whole subscription, has no alert recipients, and its 80% alert points at an action group that does not exist.
 - Cost data lags 8 to 24 hours, so the tile may look empty at first.
 
-### Decision: Defender for Cloud dropped
+### Decision: Defender for Cloud dropped (reversed Dec 3, see below)
 - Checked in Environment settings: the free **Foundational CSPM** plan is on and covers the subscription. Defender CSPM, Servers, App Service and the other paid plans are off and stay off.
 - Recommendations showed no findings (0 critical, high, medium and low) at the time of the check, and no filters were hiding results.
 
@@ -332,3 +332,27 @@ Dashboard reconciled with what is pinned, then the README and this log were chec
 - Corrected in the README: the dashboard bullet (storage metric, time range, custom tile); the architecture diagram (the budget emails directly, not through the action group; the dashboard is fed by SQL, Key Vault and the Logic App as well as Application Insights; every connection now has a label); and the deployment steps, which now include running `sql/schema.sql`.
 - Corrected in this log: the Dashboard table and time range, the event granularity wording, the `db.py` retry description, the `.funcignore` statements on Nov 25 and Nov 29, and a missing Nov 30 entry for the Bicep decision.
 - Not checkable from the code files: Azure resource settings (roles, firewall, CORS, Logic App, alert, budget, policy), `.funcignore`, `.gitignore`, git history and commit hashes.
+
+## Update: Dec 3, 2026 (afternoon)
+
+Final check of the report against this log and the README. Decisions that changed or were confirmed:
+
+### Changed: Defender for Cloud is back in as an extra
+- On Nov 25 the check showed no recommendations, so the extra was dropped under the cutoff rule. A recommendation has since appeared, so it is documented in the report (section 7.4).
+- Recommendation: **Key vaults should have deletion protection enabled**, on `kv-videogames-cc-001`. The portal shows risk level "Not evaluated" and status "Unassigned", scope Azure for Students.
+- Still the free Foundational CSPM plan only. No paid Defender plan is turned on.
+- **Not remediated, on purpose:** the fix is purge protection, which cannot be undone once enabled, and a deleted vault's name stays reserved for the retention period (the same reason it was skipped when the vault was created on Nov 23). The report records the recommendation as the evidence.
+
+### Confirmed
+- Azure DevOps project `video-game-api-final`. Work items are on the Sprint 2 taskboard (Nov 23 to Nov 29) and the stories shown are in the Closed state. Commits reference them as `AB#<id>`; the documentation commit uses `AB#13`.
+- The pull request from `final-project` has been merged, so the repository's default branch holds the final code and the review link in the report points to it.
+- The instructor has Reader on the published dashboard and on `rg-videogames-dev` (see Nov 28). The report now says so.
+- Report time convention: times are local (US Eastern) unless marked UTC. The CRUD and persistence tests are stamped UTC in the report (Nov 23, 02:08 UTC), which is the evening of Nov 22 local time, matching the Nov 22 entry above.
+- The Live Metrics capture was checked against its date and time zone, and the report's label matches it.
+
+### Report wording corrections
+- The overview now says no API key or database password is stored in code or app settings. The Function App's storage connection string is an app setting.
+
+### Still open
+- Export the report to Word or PDF, and check the submission checklist.
+- Slides.
