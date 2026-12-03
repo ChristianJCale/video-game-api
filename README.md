@@ -18,23 +18,27 @@ All endpoints below are relative to this base URL. Every request must include th
 
 ```mermaid
 flowchart LR
-    client["Client<br/>curl, test scripts, optional frontend"] -->|"HTTPS + x-api-key"| func["Azure Functions<br/>Flex Consumption, Python 3.11"]
+    client["Client<br/>curl, test scripts, frontend"] -->|"HTTPS + x-api-key"| func["Azure Functions<br/>Flex Consumption, Python 3.11"]
     logic["Logic App<br/>manual trigger"] -->|"PATCH /games/validate"| func
-    logic -->|"Get secret"| kv
+    logic -->|"Get secret<br/>managed identity"| kv
     logic -->|"result email"| mail["Office 365 Outlook"]
     func -->|"read api-key<br/>managed identity"| kv["Key Vault<br/>RBAC, api-key secret"]
     func -->|"Entra token, no password"| sql[("Azure SQL Database<br/>serverless")]
     func -.->|"logs, requests, custom events"| ai["Application Insights"]
-    ai --> dash["Dashboard"]
-    ai --> alert["Failed-requests alert"]
-    alert --> ag["Action group<br/>email"]
-    budget["Cost Management<br/>budget"] -.->|"email at 80%"| ag
+    ai -->|"API health tile,<br/>KQL chart"| dash["Dashboard"]
+    sql -.->|"free-amount metric"| dash
+    kv -.->|"service API hits"| dash
+    logic -.->|"run outcomes"| dash
+    ai -->|"failed requests"| alert["Failed-requests alert"]
+    alert -->|"fires"| ag["Action group<br/>email"]
+    budget["Cost Management<br/>budget"] -.->|"cost analysis tile"| dash
+    budget -.->|"email at 80%<br/>direct, no action group"| budgetmail["School email"]
 ```
 
 ## Features
 
 - Create, retrieve, update, and delete game records, stored persistently in Azure SQL Database.
-- Validate game data, including real `YYYY-MM-DD` release dates, non-negative prices with at most two decimals, and optional `http(s)` image addresses.
+- Validate game data, including real `YYYY-MM-DD` release dates, non-negative prices with at most two decimals, and `http(s)` image addresses.
 - A validation endpoint (`PATCH /games/validate`) that sets the `upcoming` and `isFree` flags on every game in one atomic step.
 - API-key protection, with the key read from Azure Key Vault and cached for 60 seconds, so a rotated key takes effect without a redeploy.
 - No stored credentials: the Function App reaches Key Vault and Azure SQL with its managed identity.
@@ -298,7 +302,7 @@ Application Insights receives logs, requests, dependencies and custom events thr
 
 Structured log lines (`game_created`, `validation_triggered`, `game_flag_changed`, `validation_completed`) carry the same keys as custom dimensions. Database calls appear as `azure-sql` dependencies. The API key value is never logged; only the secret's version ID is.
 
-- **Dashboard:** `FinalProject-ChristianCale` has tiles for API health, Azure SQL CPU, Key Vault hits, Logic App runs, cost, and a custom-events chart.
+- **Dashboard:** `FinalProject-ChristianCale` (time range: past 30 days) has tiles for API health (Application Insights requests, failures and response time), Azure SQL free amount remaining (storage), Key Vault service API hits (security), Logic App runs succeeded and failed (automation), a KQL chart of validation runs per day (custom), and accumulated cost for the resource group.
 - **Alert:** `alert-videogames-failed-requests` emails through action group `ag-videogames-email` when there are more than 3 failed requests in a 5-minute window.
 - **Budget:** `budget-videogames-dev` is $15 per month on the resource group, with an email at 80% of actual cost ($12).
 
@@ -306,7 +310,7 @@ Structured log lines (`game_created`, `validation_triggered`, `game_flag_changed
 
 - **API key rotation** without redeploying or editing the workflow. The person rotating needs a role that can write secrets (Key Vault Secrets Officer); the apps keep read-only Secrets User.
 - **Diagnostic tracing:** a failed validation run can be followed through Application Insights from the failed request to the SQL dependency error using the shared `operation_Id`.
-- **Azure Policy (audit only):** assignments for required tags and allowed regions report non-compliant resources without blocking any deployment.
+- **Azure Policy (audit only):** three assignments on `rg-videogames-dev` (required `environment` tag, required `project` tag, and allowed location Central US) have enforcement turned off (`DoNotEnforce`). They report non-compliant resources without blocking any deployment.
 
 ## Azure deployment and configuration
 
@@ -328,9 +332,10 @@ The Function App needs these settings and permissions:
 
 1. App settings `KEY_VAULT_URL`, `SQL_SERVER` and `SQL_DATABASE` (the same three as in `local.settings.json`). There is no `API_KEY` setting.
 2. A system-assigned managed identity with the **Key Vault Secrets User** role on the vault.
-3. A database user for that identity: run `sql/grant_managed_identity.sql` once as the Entra admin.
-4. Network access to the SQL server (the "Allow Azure services" firewall rule).
-5. Only for the optional frontend: allow its address with `az functionapp cors add --resource-group rg-videogames-dev --name func-videogames-dev-001 --allowed-origins http://localhost:8000`.
+3. The `games` table: run `sql/schema.sql` once as the Entra admin. It is safe to re-run.
+4. A database user for that identity: run `sql/grant_managed_identity.sql` once as the Entra admin.
+5. Network access to the SQL server (the "Allow Azure services" firewall rule).
+6. Only for the frontend: allow its address with `az functionapp cors add --resource-group rg-videogames-dev --name func-videogames-dev-001 --allowed-origins http://localhost:8000`.
 
 To publish from the repository root:
 
@@ -340,7 +345,7 @@ func azure functionapp publish func-videogames-dev-001
 
 `.funcignore` keeps `scripts/`, `frontend/`, caches and other non-runtime files out of the package. After deploying, run the test scripts above.
 
-## Frontend (optional)
+## Frontend
 
 `frontend/index.html` is a single page for browsing and editing games. It lists games as cards with cover images, adds, edits and deletes them, and shows **Upcoming** and **Free** badges. The API key is pasted into the page, kept in memory only, and gone when the tab closes.
 
@@ -354,18 +359,20 @@ Open `http://localhost:8000`. The Function App's CORS settings must allow `http:
 ## Repository layout
 
 ```text
-function_app.py          HTTP routes, auth check, error responses
-repository.py            all database access
-validation.py            input validation
-db.py                    Azure SQL connection with Entra token and retries
-keyvault_auth.py         API key from Key Vault with a short cache
-telemetry.py             custom events and SQL dependency spans
-host.json                Functions host settings (OpenTelemetry mode)
-openapi.yaml             API contract
-sql/                     schema.sql and grant_managed_identity.sql
-scripts/                 CRUD and validation test scripts
-docs/                    API reference and decisions log
-frontend/                optional single-page frontend
+function_app.py              HTTP routes, auth check, error responses
+repository.py                all database access
+validation.py                input validation
+db.py                        Azure SQL connection with Entra token and retries
+keyvault_auth.py             API key from Key Vault with a short cache
+telemetry.py                 custom events and SQL dependency spans
+host.json                    Functions host settings (OpenTelemetry mode)
+requirements.txt             Python packages
+local.settings.example.json  settings template; copy to local.settings.json
+openapi.yaml                 API contract
+sql/                         schema.sql and grant_managed_identity.sql
+scripts/                     CRUD and validation test scripts
+docs/                        API reference and decisions log
+frontend/                    single-page frontend
 ```
 
 ## Technology

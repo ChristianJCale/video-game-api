@@ -1,6 +1,6 @@
 # Design Decisions: Final Project
 
-Recorded Nov 16, 2026. Last updated Nov 30, 2026. Final project due Dec 4, 2026 (target submission Dec 3).
+Recorded Nov 16, 2026. Last updated Dec 3, 2026. Final project due Dec 4, 2026 (target submission Dec 3).
 No decisions are still marked **proposed**. The tables below show the current state; the dated updates at the end record how each decision was made and what was built.
 
 ## Core architecture
@@ -49,7 +49,7 @@ No decisions are still marked **proposed**. The tables below show the current st
 | Failure handling | The failure branch runs after the HTTP action has failed or timed out, and ends with Terminate (status Failed, code `ValidationFailed`) so a handled failure still counts as a failed run |
 | Secrets in run history | Secure Inputs and Secure Outputs on the Get secret and HTTP actions |
 | Custom events | `ValidationTriggered`, `ValidationCompleted`, `GameCreated`, `GameMarkedUpcoming`, `GameMarkedFree` (replace `GameArchived`) |
-| Event granularity | One event per record changed, with game ID and rule name as properties |
+| Event granularity | One event per game per flag that turns on, with game ID and rule name as properties |
 | Logging | Structured key-value properties via `logging`, sent to Application Insights |
 | Alert | Failed requests above a threshold in a 5-minute window: more than 3 failed requests, checked every minute over a 5-minute lookback. Emails the school address through action group `ag-videogames-email` (see Nov 28) |
 
@@ -60,13 +60,13 @@ A new dashboard separate from the earlier `Cloud Cost Monitor` dashboard, which 
 | Category | Tile |
 |---|---|
 | API Health | Request volume, failures, and response time |
-| Storage | Azure SQL CPU % |
+| Storage | Azure SQL free amount remaining (min), the free monthly vCore-second allowance |
 | Security | Key Vault service API hits |
 | Automation | Logic App runs succeeded vs. failed |
 | Cost | Cost analysis view scoped to `rg-videogames-dev` |
-| Custom | KQL chart of custom events and recent failures |
+| Custom | KQL chart of validation runs per day (series `Runs`) |
 
-All tiles use a 3-day time range so the Nov 25 to 27 activity and the alert test stay visible. The dashboard is published to `rg-videogames-dev` and shared read-only (see Nov 28).
+The dashboard time range is **Past 30 days**, so the Nov 22 onward test activity stays visible (see Dec 3). The cost tile shows the current month, and the KQL tile has its own query time range. The dashboard is published to `rg-videogames-dev` and shared read-only (see Nov 28).
 
 ## Governance features (for the report)
 
@@ -78,7 +78,7 @@ All tiles use a 3-day time range so the Nov 25 to 27 activity and the alert test
 | Extra | Status | Decided |
 |---|---|---|
 | OpenAPI spec | Committed; includes `PATCH /games/validate` and the 503 response | Nov 16 |
-| Azure Policy (audit-only: required tags, allowed regions) | Committed | Nov 16 |
+| Azure Policy (audit-only: required tags, allowed regions) | **Built**: three assignments on `rg-videogames-dev`, enforcement off (see Dec 2) | Nov 16 |
 | Frontend with game images (`imageUrl` only) | **Kept**: built and tested Nov 29, runs locally | Nov 22 |
 | Cost Management budget and tile | **Committed** | Nov 25 |
 | Defender for Cloud | **Dropped** (free tier on, no recommendations on the project's resources) | Nov 25 |
@@ -138,14 +138,14 @@ Hard cutoff for any unfinished extra: Nov 29.
 
 ### Implemented: database connection reliability
 - A paused serverless database rejects the first connection with error 40613 ("not currently available"). The original retry only caught `pyodbc.OperationalError`, but this error arrives as the base `pyodbc.Error`, so nothing retried and the API returned a 500.
-- `db.py` now retries on `pyodbc.Error` when the message carries a known transient code (40613, 40197, 40501, 49918, 49919, 49920): up to 4 attempts, 15 seconds apart.
+- `db.py` now catches `pyodbc.Error` and retries when the error is an `OperationalError` or its message carries a known transient code (40613, 40197, 40501, 49918, 49919, 49920): up to 4 attempts, 15 seconds apart. Other errors are raised straight away.
 - `repository._transaction` now turns any connection failure into `DatabaseUnavailableError`, so the API answers 503 instead of 500. A firewall block (40615) also returns 503; the log shows which cause it was.
 - Known limit: a cold first request can take several minutes in the worst case. Wake the database before demos and Logic App runs.
 
 ### Implemented: deployment
 - The first deploy of the validate code from the VS Code zip left the host unable to read `host.json` ("Permission denied" at `/home/site/wwwroot/host.json`), so every request returned 503 "Function host is not running". The deploy log had warned "Zip permission validation failed".
 - Fixed by making the files readable (`chmod 644`) and publishing with `func azure functionapp publish func-videogames-dev-001`, which also prints the full build log.
-- `.funcignore` now keeps `__pycache__/`, `*.pyc`, `scripts/` and `validate_tests.sh` out of the deploy package.
+- `.funcignore` was updated to keep `__pycache__/`, `*.pyc`, `scripts/` and `validate_tests.sh` out of the deploy package. The Nov 30 check found `scripts/` was not actually listed yet; it was added in the Dec 2 commit.
 - `scripts/validate_tests.sh` (18 checks) tests `PATCH /games/validate` against the deployed API, next to `scripts/azure_crud_tests.sh`.
 
 ### Implemented: Logic App (Consumption plan, confirmed)
@@ -167,7 +167,6 @@ Hard cutoff for any unfinished extra: Nov 29.
 ### Decision: Defender for Cloud dropped
 - Checked in Environment settings: the free **Foundational CSPM** plan is on and covers the subscription. Defender CSPM, Servers, App Service and the other paid plans are off and stay off.
 - Recommendations showed no findings (0 critical, high, medium and low) at the time of the check, and no filters were hiding results.
-- Per the ten-minute rule, the extra is dropped. It is recorded as a feasibility finding for the report. Revisit only if a recommendation appears before Nov 29.
 
 ### Dashboard
 - New dashboard `FinalProject-ChristianCale`. The older `Cloud Cost Monitor` dashboard is left unchanged and not used.
@@ -215,6 +214,7 @@ Hard cutoff for any unfinished extra: Nov 29.
 Dashboard, failed-requests alert and budget day. All three were built and tested.
 
 ### Implemented: dashboard `FinalProject-ChristianCale`
+- This is the first build. The Storage tile, the Custom tile and the 3-day time range below were changed later; the current state is in the Dashboard table above and the Dec 3 update.
 - Each tile is pinned from its own resource page, with the time range set to the last 3 days so the Nov 25 to 27 activity and the alert test are visible.
 - **API Health:** Application Insights metrics *Server requests*, *Failed requests* and *Server response time*.
 - **Storage:** `sqldb-videogames`, *CPU percentage* (average). The database was woken first with `GET /games`, because a paused serverless database reports no data.
@@ -251,7 +251,7 @@ Dashboard, failed-requests alert and budget day. All three were built and tested
 - One self-contained page. The API key is pasted into the page and kept in memory only; it is never stored and is gone when the tab closes.
 - Lists games as cards with cover images (`imageUrl` only, no Blob uploads), with an add, edit and delete dialog and **Upcoming** and **Free** badges. A missing or broken image falls back to a coloured tile with the game's initials.
 - Runs locally with `python3 -m http.server 8000` at `http://localhost:8000`. It is **not hosted**: a hosted page would add a storage resource, more tags and region-policy checks, for little gain. Because the address is the same on every machine, it also works on the instructor's computer.
-- `frontend/` is listed in `.funcignore`, so it is not part of the deploy package.
+- `frontend/` is meant to be listed in `.funcignore` so it is not part of the deploy package. The Nov 30 check found it was not yet listed; it was added in the Dec 2 commit.
 
 ### Implemented: CORS
 - A browser page can only call the API if the API allows the page's address. The Function App allows exactly `http://localhost:8000`, with no wildcard.
@@ -267,7 +267,7 @@ Dashboard, failed-requests alert and budget day. All three were built and tested
 7. Delete a game, with a confirmation prompt.
 8. Validation badges: a game with a future date and a game priced at 0 show no badges until a validation run, then **Upcoming** and **Free** appear after reloading. This is also the before-and-after story for the slides.
 
-## Update: Nov 30, 2026 (in progress)
+## Update: Nov 30, 2026
 
 ### Drafted
 - **README** rewritten to cover `PATCH /games/validate`, the server-managed fields, the 503 response, telemetry, the Logic App, governance, tests, deployment and the frontend.
@@ -276,16 +276,10 @@ Dashboard, failed-requests alert and budget day. All three were built and tested
 - **`sql/grant_managed_identity.sql`** records the database-user step for the Function App's managed identity, which is T-SQL, not an Azure resource setting.
 - **Architecture diagram** drawn (Mermaid version in the README, image for the report), redrawn with a label on every connection, as the report requires.
 
-### Decision: Bicep cut
-- The requirements ask for "deployment artifacts used by your project, such as ARM templates, Bicep files, or GitHub Actions workflows", and the rubric says "applicable deployment artifacts" (part of the 5-point repository category). Bicep is an example, not a requirement.
-- The project is deployed with `func azure functionapp publish` and portal configuration, so a template that was never used to deploy would not be a deployment artifact the project actually uses. The draft templates and their `what-if` check were dropped.
-- Kept as the deployment artifacts: `sql/schema.sql`, `sql/grant_managed_identity.sql`, `host.json`, `requirements.txt`, `.funcignore`, and the README's deployment section (app settings, role assignment, firewall rule, CORS setting, publish command).
-- Nothing learned from the Bicep work was lost: the live resource names (plan, storage account, Application Insights, alert rule, budget) and the CORS step are now in the README.
-- The time saved goes to the report on Dec 1.
 
 ### Repository check
 - The repository root is the `dev` folder. The layout matches the README: `docs/`, `frontend/`, `scripts/` and `sql/`. The decisions log is at `docs/decisions.md`.
-- There is **no `.github` folder**, so the project has no GitHub Actions workflow. It is deployed with `func azure functionapp publish`, and the deployment artifacts are the ones listed in the Nov 30 decision above.
+- There is **no `.github` folder**, so the project has no GitHub Actions workflow. It is deployed with `func azure functionapp publish`, and the deployment artifacts are the ones listed under Repository and deliverables.
 - `.gitignore` already ignores `local.settings.json` (confirmed with `git check-ignore`), along with `.venv`, `.python_packages`, `.DS_Store` and `__pycache__`.
 - `.funcignore` did not yet exclude `scripts/`, `frontend/`, `docs/` or `sql/`, so the README's statement about it was not true. These entries are added (see Still open).
 - A scan of the current files found no keys, passwords, connection strings, email addresses or subscription IDs. The frontend keeps the key in memory only. The history scan is still open.
@@ -298,3 +292,43 @@ Dashboard, failed-requests alert and budget day. All three were built and tested
 - Save the architecture diagram for the report.
 - Open a pull request from `final-project` before Dec 3 and merge it, so the linked work items close.
 - Dec 1: report (no new features). Dec 2: slides and redacted screenshots. Dec 3: submission checklist.
+
+## Update: Dec 2, 2026
+
+### Implemented: Azure Policy evidence (extra)
+- Three assignments at `rg-videogames-dev` scope: **Require environment tag**, **Require project tag** and **Allowed locations - Central US**. Together they are the "required tags and allowed regions" extra.
+- Compliance page, scope set to the resource group. All three show **Non-compliant** and nothing was blocked: 4 resources lack the `environment` tag, 3 lack `project`, and 1 resource is outside Central US. Last evaluated 12/1/26, 2:46 PM.
+- The one resource outside Central US is the action group `ag-videogames-email`, which is in West US. The alert rule and the smart-detection action group are compliant.
+- **Enforcement:** all three assignments are set to **DoNotEnforce**. Allowed locations has the allowed list `["centralus"]`; its detail page still lists the effect as Deny, because that is the policy's default effect. With enforcement off, violations are reported and nothing is blocked, which is why the West US action group could be created.
+- Wording for the report: the policies are audit-only **because enforcement is turned off**, not because the effect is Audit.
+- Evidence captured: the compliance overview filtered to `rg-videogames` (top bar cropped), the Allowed locations drill-down naming `ag-videogames-email` with the reason, and the assignment's Basics page showing DoNotEnforce.
+- Azure Policy is an extra. The two governance features for the report remain API key management and diagnostic logging (Nov 27).
+
+### Implemented: repository and secrets check
+- The documentation commit is on `final-project` and pushed. It was first pushed as `ab78f9d` and then amended to carry `AB#13`, so its hash changed. It adds `docs/api-reference.md`, `sql/grant_managed_identity.sql` and `local.settings.example.json`, and updates the README, `docs/decisions.md` and `.funcignore`.
+- Work item 13 covers the README, API reference and settings example.
+- The history before that commit has four commits: `7da1e61` (initial), `26341d6` (the `midterm-submission` tag, also `main`), `9dbc3b5` (API key read from Key Vault) and `f49024f` (README documents `PATCH /games/validate`, `AB#7`).
+- History scan: `git log --all -p | grep -cE 'x-api-key: [A-Za-z0-9]{12,}'` printed **0**. No `x-api-key` line with a real-looking value appears in any commit, including the midterm tag.
+- The pattern misses short test keys and other formats, so the two midterm commits were also checked by hand with `git grep -nI 'API_KEY' 7da1e61 26341d6`. No real key value was found. Nothing needs rotating.
+- The architecture diagram is saved as an image for the report.
+
+### Implemented: README final pass
+- The Governance section now names the three Policy assignments and says enforcement is off.
+- The repository layout now lists `requirements.txt` and `local.settings.example.json`.
+
+## Update: Dec 3, 2026
+
+Dashboard reconciled with what is pinned, then the README and this log were checked against the code.
+
+### Changed: dashboard `FinalProject-ChristianCale`
+- **Time range:** the dashboard filter is now **Past 30 days** (it was 3 days). A 3-day range no longer reaches the Nov 25 to 27 test activity, and the requirements ask for a range that includes it.
+- **Storage:** `sqldb-videogames` *Free amount remaining* (min) replaces *CPU percentage*. It is the free vCore-second allowance left for the month; the chart starts at 100k and the tile shows 79.42k.
+- **Custom:** the KQL tile on `appi-videogames-dev` now charts validation runs per day (series `Runs`, Nov 25 to 28) instead of the hourly stacked chart of custom events and failed requests.
+- **Layout:** the tiles are arranged in two rows so one screenshot shows the dashboard name and all five required categories, plus the cost tile.
+- **Current tiles:** API Health (*Server requests*, *Failed requests*, *Server response time* for `appi-videogames-dev`), Storage (above), Security (`kv-videogames-cc-001` *Total Service API Hits*), Automation (`logic-videogames-validate-001` *Runs Succeeded* and *Runs Failed*), Custom (above), and Cost (accumulated cost for `rg-videogames-dev` with the $15 budget line).
+
+### Checked: README and decisions against the code
+- Matches the code: the 60-second key cache, the endpoints, status codes and error messages, the field rules, both validation rules and the `updatedCount` definition, the custom events and log line names, the `azure-sql` dependency span, the 18 checks in `validate_tests.sh`, the frontend behavior and the settings names.
+- Corrected in the README: the dashboard bullet (storage metric, time range, custom tile); the architecture diagram (the budget emails directly, not through the action group; the dashboard is fed by SQL, Key Vault and the Logic App as well as Application Insights; every connection now has a label); and the deployment steps, which now include running `sql/schema.sql`.
+- Corrected in this log: the Dashboard table and time range, the event granularity wording, the `db.py` retry description, the `.funcignore` statements on Nov 25 and Nov 29, and a missing Nov 30 entry for the Bicep decision.
+- Not checkable from the code files: Azure resource settings (roles, firewall, CORS, Logic App, alert, budget, policy), `.funcignore`, `.gitignore`, git history and commit hashes.
